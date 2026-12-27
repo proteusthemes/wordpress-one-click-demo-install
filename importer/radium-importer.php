@@ -109,8 +109,8 @@ class Radium_Theme_Importer {
 					<p class="tie_message_hint">Importing demo data (post, pages, images, theme settings, ...) is the easiest way to setup your theme. It will allow you to quickly edit everything instead of creating content from scratch. When you import the data following things will happen:</p>
 
 					<ul style="padding-left: 20px; list-style-position: inside; list-style-type: square;">
-						<li>No existing posts, pages, categories, images, custom post types or any other data will be deleted or modified .</li>
-						<li>No WordPress settings will be modified .</li>
+						<li>No existing posts, pages, categories, images or custom post types will be deleted. Importing again can bring back demo content, categories and featured images you removed.</li>
+						<li>The front page, blog page, main menu and WooCommerce pages (shop, cart, checkout and account) will be switched to the demo ones, so note your current choices first. The demo logo is added only if you haven't set a logo.</li>
 						<li>Posts, pages, some images, some widgets and menus will get imported .</li>
 						<li>Images will be downloaded from our server, these images are copyrighted and are for demo use only .</li>
 						<li>Please click import only once and wait, it can take a couple of minutes</li>
@@ -147,7 +147,8 @@ class Radium_Theme_Importer {
 		if( 'demo-data' == $action && check_admin_referer('radium-demo-code' , 'demononce')){
 
 			// Get content demo data xml file from the server
-			$this->get_demo_content_data_files( $this->content_demo_url , $this->content_demo_file_name );
+			if ( ! $this->get_demo_content_data_files( $this->content_demo_url , $this->content_demo_file_name ) )
+				return;
 
 			$this->set_demo_data( $this->content_demo );
 
@@ -156,7 +157,8 @@ class Radium_Theme_Importer {
 			$this->set_demo_menus();
 
 			// Get widgets demo data file from the server
-			$this->get_demo_content_data_files( $this->widget_demo_url, $this->widgets_file_name );
+			if ( ! $this->get_demo_content_data_files( $this->widget_demo_url, $this->widgets_file_name ) )
+				return;
 
 			$this->process_widget_import_file( $this->widgets );
 
@@ -169,7 +171,7 @@ class Radium_Theme_Importer {
 	 * from the server and save it in the uploads directory
 	 * @param  string $file File name of the file to fetch from the server
 	 *
-	 * @return null
+	 * @return bool False if WordPress can't write to the uploads directory
 	 */
 	public function get_demo_content_data_files( $url, $file ) {
 		// Test if the URL to the file is defined
@@ -195,15 +197,15 @@ class Radium_Theme_Importer {
 
 		// Get user credentials for WP filesystem API
 		$demo_import_page_url = wp_nonce_url( 'themes.php?page=radium_demo_installer', 'radium_demo_installer' );
-		if ( false === ( $creds = request_filesystem_credentials( $demo_import_page_url, '', false, false, null ) ) ) {
-			return true;
+		if ( false === ( $creds = request_filesystem_credentials( $demo_import_page_url, '', false, $this->demo_files_path, null, true ) ) ) {
+			return false;
 		}
 
 		// Now we have credentials, try to get the wp_filesystem running
-		if ( ! WP_Filesystem( $creds ) ) {
+		if ( ! WP_Filesystem( $creds, $this->demo_files_path, true ) ) {
 			// Our credentials were no good, ask the user for them again
 			request_filesystem_credentials( $demo_import_page_url, '', true, false, null );
-			return true;
+			return false;
 		}
 
 		// Setup filename path to save the content from
@@ -214,6 +216,8 @@ class Radium_Theme_Importer {
 		if ( ! $wp_filesystem->put_contents( $filename, $response_body, FS_CHMOD_FILE ) ) {
 			wp_die( sprintf( wp_kses_post( __( '<div class="error"><p>An error occurred while writing file <strong>%s</strong> to the upload directory!</p><p>Please try to manually import the demo data. Here are instructions on how to do that: <a href="%s" target="_blank">Documentation: Import XML File</a></p></div>', 'radium' ) ), esc_html( $file ), esc_url( apply_filters( 'wpoci_docs_url', 'https://www.proteusthemes.com/help/' ) ) ) );
 		}
+
+		return true;
 	}
 
 	/**
