@@ -54,6 +54,7 @@ class WP_Import extends WP_Importer {
 	var $author_mapping = array();
 	var $processed_terms = array();
 	var $processed_posts = array();
+	var $previous_imports = array(); // export ID => local ID, from an earlier run
 	var $post_orphans = array();
 	var $processed_menu_items = array();
 	var $menu_item_orphans = array();
@@ -108,6 +109,7 @@ class WP_Import extends WP_Importer {
 		$this->import_start( $file );
 
 		$this->get_author_mapping();
+		$this->get_previous_imports();
 
 		wp_suspend_cache_invalidation( true );
 		$this->process_categories();
@@ -388,6 +390,16 @@ class WP_Import extends WP_Importer {
 	}
 
 	/**
+	 * Load the posts and menu items an earlier run of this import created
+	 */
+	function get_previous_imports() {
+		global $wpdb;
+
+		foreach ( $wpdb->get_results( "SELECT post_id, meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_radium_import_id'" ) as $row )
+			$this->previous_imports[intval($row->meta_value)] = (int) $row->post_id;
+	}
+
+	/**
 	 * Create new categories based on import information
 	 *
 	 * Doesn't create a new category if its slug already exists
@@ -584,12 +596,17 @@ class WP_Import extends WP_Importer {
 
 			$post_type_object = get_post_type_object( $post['post_type'] );
 
-			$post_exists = post_exists( $post['post_title'], '', $post['post_date'] );
+			if ( isset( $this->previous_imports[intval($post['post_id'])] ) )
+				$post_exists = $this->previous_imports[intval($post['post_id'])];
+			else
+				$post_exists = post_exists( $post['post_title'], '', $post['post_date'] );
+
 			if ( $post_exists && get_post_type( $post_exists ) == $post['post_type'] ) {
 				printf( __('%s &#8220;%s&#8221; already exists.', 'radium'), $post_type_object->labels->singular_name, esc_html($post['post_title']) );
 				echo '<br />';
 				$comment_post_ID = $post_id = $post_exists;
 			} else {
+				$post_exists = false;
 				$post_parent = (int) $post['post_parent'];
 				if ( $post_parent ) {
 					// if we already know the parent, map it to the new local ID
@@ -653,6 +670,8 @@ class WP_Import extends WP_Importer {
 					continue;
 				}
 
+				add_post_meta( $post_id, '_radium_import_id', $post['post_id'] );
+
 				if ( $post['is_sticky'] == 1 )
 					stick_post( $post_id );
 			}
@@ -691,6 +710,9 @@ class WP_Import extends WP_Importer {
 				}
 
 				foreach ( $terms_to_set as $tax => $ids ) {
+					if ( $post_exists && wp_get_object_terms( $post_id, $tax, array( 'fields' => 'ids' ) ) )
+						continue;
+
 					$tt_ids = wp_set_post_terms( $post_id, $ids, $tax );
 					do_action( 'wp_import_set_post_terms', $tt_ids, $ids, $tax, $post_id, $post );
 				}
@@ -768,12 +790,16 @@ class WP_Import extends WP_Importer {
 						if ( ! $value )
 							$value = maybe_unserialize( $meta['value'] );
 
+						// remap_featured_images() saves this once the local attachment ID is known
+						if ( '_thumbnail_id' == $key ) {
+							if ( ! has_post_thumbnail( $post_id ) )
+								$this->featured_images[$post_id] = (int) $value;
+							do_action( 'import_post_meta', $post_id, $key, $value );
+							continue;
+						}
+
 						add_post_meta( $post_id, $key, $value );
 						do_action( 'import_post_meta', $post_id, $key, $value );
-
-						// if the post has a featured image, take note of this in case of remap
-						if ( '_thumbnail_id' == $key )
-							$this->featured_images[$post_id] = (int) $value;
 					}
 				}
 			}
@@ -844,6 +870,11 @@ class WP_Import extends WP_Importer {
 			$_menu_item_menu_item_parent = 0;
 		}
 
+		if ( isset( $this->previous_imports[intval($item['post_id'])] ) ) {
+			$this->processed_menu_items[intval($item['post_id'])] = $this->previous_imports[intval($item['post_id'])];
+			return;
+		}
+
 		// wp_update_nav_menu_item expects CSS classes as a space separated string
 		$_menu_item_classes = maybe_unserialize( $_menu_item_classes );
 		if ( is_array( $_menu_item_classes ) )
@@ -866,8 +897,10 @@ class WP_Import extends WP_Importer {
 		);
 
 		$id = wp_update_nav_menu_item( $menu_id, 0, $args );
-		if ( $id && ! is_wp_error( $id ) )
+		if ( $id && ! is_wp_error( $id ) ) {
 			$this->processed_menu_items[intval($item['post_id'])] = (int) $id;
+			add_post_meta( $id, '_radium_import_id', $item['post_id'] );
+		}
 	}
 
 	/**
@@ -952,12 +985,12 @@ class WP_Import extends WP_Importer {
 
 			// get user credentials for WP filesystem API
 			$demo_import_page_url = wp_nonce_url( 'themes.php?page=radium_demo_installer', 'radium_demo_installer' );
-			if ( false === ( $creds = request_filesystem_credentials( $demo_import_page_url, '', false, false, null ) ) ) {
+			if ( false === ( $creds = request_filesystem_credentials( $demo_import_page_url, '', false, dirname( $upload['file'] ), null, true ) ) ) {
 				return new WP_Error( 'import_file_error', esc_html__('Your credentials are not valid.', 'radium') );
 			}
 
 			// now we have credentials, try to get the wp_filesystem running
-			if ( ! WP_Filesystem( $creds ) ) {
+			if ( ! WP_Filesystem( $creds, dirname( $upload['file'] ), true ) ) {
 				// our credentials were no good, ask the user for them again
 				request_filesystem_credentials( $demo_import_page_url, '', true, false, null );
 				return new WP_Error( 'import_file_error', esc_html__('Your credentials are not valid.', 'radium') );
@@ -1033,7 +1066,7 @@ class WP_Import extends WP_Importer {
 			if ( isset( $this->processed_menu_items[$parent_id] ) )
 				$local_parent_id = $this->processed_menu_items[$parent_id];
 
-			if ( $local_child_id && $local_parent_id )
+			if ( $local_child_id && $local_parent_id && ! get_post_meta( $local_child_id, '_menu_item_menu_item_parent', true ) )
 				update_post_meta( $local_child_id, '_menu_item_menu_item_parent', (int) $local_parent_id );
 		}
 	}
@@ -1060,12 +1093,8 @@ class WP_Import extends WP_Importer {
 	function remap_featured_images() {
 		// cycle through posts that have a featured image
 		foreach ( $this->featured_images as $post_id => $value ) {
-			if ( isset( $this->processed_posts[$value] ) ) {
-				$new_id = $this->processed_posts[$value];
-				// only update if there's a difference
-				if ( $new_id != $value )
-					update_post_meta( $post_id, '_thumbnail_id', $new_id );
-			}
+			if ( isset( $this->processed_posts[$value] ) )
+				update_post_meta( $post_id, '_thumbnail_id', $this->processed_posts[$value] );
 		}
 	}
 
