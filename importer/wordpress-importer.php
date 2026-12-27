@@ -606,6 +606,7 @@ class WP_Import extends WP_Importer {
 				echo '<br />';
 				$comment_post_ID = $post_id = $post_exists;
 			} else {
+				$post_exists = false;
 				$post_parent = (int) $post['post_parent'];
 				if ( $post_parent ) {
 					// if we already know the parent, map it to the new local ID
@@ -793,6 +794,7 @@ class WP_Import extends WP_Importer {
 						if ( '_thumbnail_id' == $key ) {
 							if ( ! has_post_thumbnail( $post_id ) )
 								$this->featured_images[$post_id] = (int) $value;
+							do_action( 'import_post_meta', $post_id, $key, $value );
 							continue;
 						}
 
